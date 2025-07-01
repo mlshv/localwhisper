@@ -1,53 +1,16 @@
 #[cfg(target_os = "macos")]
 extern crate objc;
 
-mod window_ext;
 mod window;
+mod window_ext;
 
-use window_ext::WindowExt;
+use window::{hide_recording_window, show_recording_window};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-
-const RECORDING_WINDOW_NAME: &str = "recording";
-
-fn show_window(app: &AppHandle) {
-    let window = match app.get_webview_window(RECORDING_WINDOW_NAME) {
-        Some(window) => Some(window),
-        None => {
-            let window_builder = WebviewWindowBuilder::new(
-                app,
-                RECORDING_WINDOW_NAME,
-                WebviewUrl::App("index.html".into()),
-            )
-            .title("")
-            .transparent(true)
-            .shadow(false)
-            .center()
-            .inner_size(600.0, 128.0)
-            .resizable(false)
-            .always_on_top(true)
-            .visible(false);
-
-            match window_builder.build() {
-                Ok(window) => Some(window),
-                Err(e) => {
-                    println!("Error building window: {}", e);
-                    None
-                }
-            }
-        }
-    };
-
-    if let Some(window) = window {
-        window.set_transparent_titlebar(true, true);
-        window.show().ok();
-        window.set_always_on_top(true).ok();
-        window.set_focus().ok();
-    }
-}
+use tracing::info;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -64,11 +27,11 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(|_app, event| match event.id.as_ref() {
                     "quit" => {
-                        println!("quit menu item was clicked");
+                        info!("quit menu item was clicked");
                         std::process::exit(0x0);
                     }
                     _ => {
-                        println!("menu item {:?} not handled", event.id);
+                        info!("menu item {:?} not handled", event.id);
                     }
                 })
                 .icon(app.default_window_icon().unwrap().clone())
@@ -82,12 +45,9 @@ pub fn run() {
                     .with_handler(move |app, shortcut, event| {
                         if let ShortcutState::Pressed = event.state() {
                             if shortcut == &activation_shortcut {
-                                show_window(&app);
+                                show_recording_window(&app);
                             } else if shortcut == &close_shortcut {
-                                if let Some(window) = app.get_webview_window(RECORDING_WINDOW_NAME)
-                                {
-                                    window.close().ok();
-                                }
+                                hide_recording_window(&app);
                             }
                         }
                     })

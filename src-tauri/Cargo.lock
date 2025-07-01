@@ -2173,6 +2173,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-window-state",
  "tokio",
+ "tracing",
  "whisper-rs",
 ]
 
