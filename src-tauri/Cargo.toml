@@ -1,0 +1,31 @@
+[package]
+name = "localwhisper"
+version = "0.1.0"
+description = "Local text to speech in state of the art quality"
+authors = ["Misha Malyshev"]
+edition = "2021"
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "localwhisper_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cpal = "0.15.3"
+tauri = { version = "2", features = [ "macos-private-api", "tray-icon" ] }
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+whisper-rs = { version = "0.14.3", features = ["metal"] }
+tauri-plugin-window-state = "2.3.0"
+tauri-plugin-global-shortcut = "2.3.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa = "0.26"
+objc = "0.2"

@@ -1,0 +1,4 @@
+# .cargo/config.toml
+[env]
+CMAKE_OSX_DEPLOYMENT_TARGET = "11.0" 
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+html,
+body {
+	overscroll-behavior: none;
+}
+
+body {
+	position: fixed;
+	inset: 0;
+	background: #fff;
+	border-radius: 20px;
+}
+
+#root {
+	height: 100%;
+}
