@@ -70,6 +70,7 @@ pub async fn spawn_continuous_audio_capture_thread(
         if let Err(e) = stream.pause() {
             error!("(Audio Thread) Failed to pause stream: {}", e);
         }
+        info!("(Audio Thread) Dropping stream");
         drop(stream);
     })
     .await
