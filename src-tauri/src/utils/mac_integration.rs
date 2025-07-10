@@ -168,5 +168,7 @@ pub fn paste_text_to_app(pid: i32, text: &str) {
                 error!("Could not find running application with PID: {}", pid);
             }
         }
+    } else {
+        warn!("Failed");
     }
 }

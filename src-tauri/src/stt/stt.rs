@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::{path::PathBuf, sync::Arc};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 use vad_rs::VadStatus;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -148,12 +148,22 @@ pub async fn process_audio_input(
     vad_engine: Arc<Mutex<Box<dyn VadEngine + Send>>>,
     segmentation_model_path: &PathBuf,
     whisper_context: Arc<WhisperContext>,
-    output_sender: &crossbeam::channel::Sender<TranscriptionResult>,
+    output_sender: &crossbeam::channel::Sender<Option<TranscriptionResult>>,
 ) -> anyhow::Result<(), anyhow::Error> {
     let (mut segments, speech_ratio_ok) =
         prepare_segments(&audio, vad_engine, &segmentation_model_path).await?;
 
     if !speech_ratio_ok {
+        info!("Sending None as process_audio_input output");
+        let _ = output_sender.send(None);
+
+        // // for debug:
+        // debug!("Sending mock transcription result");
+        // let _ = output_sender.send(Some(TranscriptionResult {
+        //     transcription: "There is no cake, the cake is a lie".to_string(),
+        //     device_name: "input".to_string(),
+        // }));
+
         return Ok(());
     }
 
@@ -161,14 +171,16 @@ pub async fn process_audio_input(
         let result = process_with_whisper(segment.samples, whisper_context.clone());
 
         if let Ok(result) = result {
-            let transcription_result = TranscriptionResult {
-                transcription: result,
-                device_name: "input".to_string(),
-            };
+            if !result.trim().is_empty() {
+                let transcription_result = TranscriptionResult {
+                    transcription: result,
+                    device_name: "input".to_string(),
+                };
 
-            if output_sender.send(transcription_result).is_err() {
-                error!("Error sending transcription result to output sender");
-                break;
+                if output_sender.send(Some(transcription_result)).is_err() {
+                    error!("Error sending transcription result to output sender");
+                    break;
+                }
             }
         }
     }

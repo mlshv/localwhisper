@@ -2,7 +2,7 @@ use anyhow::Result;
 use tokio::sync::Mutex;
 // JoinHandle is used in the struct field
 use std::sync::Arc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use whisper_rs::WhisperContext;
 
 use crate::models::{get_or_download_model, PyannoteModel};
@@ -10,7 +10,7 @@ use crate::stt::{self, process_audio_input, TranscriptionResult};
 use crate::stt::{SileroVad, VadEngine};
 
 pub trait TranscriptionCallback: Send + Sync {
-    fn on_transcription_result(&self, result: TranscriptionResult);
+    fn on_transcription_result(&self, result: Option<TranscriptionResult>);
 }
 
 pub struct TranscriptionManager {
@@ -74,7 +74,7 @@ impl TranscriptionManager {
         self.stop_transcription_pipeline().await?;
 
         let (transcription_sender, transcription_receiver) =
-            crossbeam::channel::bounded::<TranscriptionResult>(1000);
+            crossbeam::channel::bounded::<Option<TranscriptionResult>>(1000);
 
         let audio_receiver = self.audio_receiver.lock().await.take().unwrap();
 
@@ -100,11 +100,10 @@ impl TranscriptionManager {
                 let mut buffer: Vec<f32> = vec![];
 
                 while let Ok(chunk) = audio_receiver.recv() {
-                    info!("🎯 Pipeline received chunk: {} samples", chunk.len());
-
                     buffer.extend_from_slice(&chunk);
                 }
 
+                info!("🎯 Pipeline received audio: {} samples", buffer.len());
                 info!("Starting audio processing");
 
                 if let Err(e) = process_audio_input(
@@ -118,32 +117,29 @@ impl TranscriptionManager {
                 {
                     error!("❌ Error processing audio {:?}", e);
                 }
-
-                info!("Audio processing task completed");
             });
 
             // transcription result processing task
             let transcription_processing_handle = tokio::spawn(async move {
                 while let Ok(transcription_result) = transcription_receiver.recv() {
-                    info!(
-                        "📝 Transcription result from '{}': '{}'",
-                        transcription_result.device_name, transcription_result.transcription
-                    );
-
-                    if transcription_result.transcription.trim().is_empty() {
-                        info!(
-                            "🔇 Skipping empty transcription from '{}'",
-                            transcription_result.device_name
-                        );
-                        continue;
-                    }
-
                     // send transcription result via callback
                     if let Some(ref callback) = callback {
-                        callback.on_transcription_result(transcription_result);
+                        if let Some(transcription_result) = transcription_result {
+                            info!(
+                                "📝 Transcription result from '{}': '{}'",
+                                transcription_result.device_name,
+                                transcription_result.transcription
+                            );
+
+                            callback.on_transcription_result(Some(transcription_result));
+                        } else {
+                            info!("📝 No transcription received");
+                            callback.on_transcription_result(None);
+                        }
+                    } else {
+                        warn!("No transcription callback")
                     }
                 }
-                info!("Transcription processing task completed");
             });
 
             // wait for either task to complete
