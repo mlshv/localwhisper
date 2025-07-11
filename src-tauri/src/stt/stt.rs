@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::{path::PathBuf, sync::Arc};
-use tracing::{debug, error, info};
+use tracing::{error, info};
 use vad_rs::VadStatus;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -124,7 +124,7 @@ pub fn process_with_whisper(
         transcript.push_str(&segment);
     }
 
-    Ok(transcript)
+    Ok(transcript.trim().to_string())
 }
 
 pub fn load_whisper() -> Result<Arc<WhisperContext>, anyhow::Error> {

@@ -1,11 +1,11 @@
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tracing::error;
 
 use super::window_ext::WindowExt;
 
 const RECORDING_WINDOW_NAME: &str = "recording";
 
-pub fn show_recording_window(app: &AppHandle) {
+pub fn prepare_recording_window(app: &AppHandle) -> Option<WebviewWindow> {
     let window = match app.get_webview_window(RECORDING_WINDOW_NAME) {
         Some(window) => Some(window),
         None => {
@@ -24,7 +24,12 @@ pub fn show_recording_window(app: &AppHandle) {
             .visible(false);
 
             match window_builder.build() {
-                Ok(window) => Some(window),
+                Ok(window) => {
+                    window.set_transparent_titlebar(true, true);
+                    window.hide().ok();
+
+                    Some(window)
+                }
                 Err(e) => {
                     error!("Error building window: {}", e);
                     None
@@ -33,7 +38,11 @@ pub fn show_recording_window(app: &AppHandle) {
         }
     };
 
-    if let Some(window) = window {
+    return window;
+}
+
+pub fn show_recording_window(app: &AppHandle) {
+    if let Some(window) = prepare_recording_window(&app) {
         window.set_transparent_titlebar(true, true);
         window.show().ok();
         window.set_focus().ok();

@@ -9,16 +9,12 @@ use crate::models::{get_or_download_model, PyannoteModel};
 use crate::stt::{self, process_audio_input, TranscriptionResult};
 use crate::stt::{SileroVad, VadEngine};
 
-pub trait TranscriptionCallback: Send + Sync {
-    fn on_transcription_result(&self, result: Option<TranscriptionResult>);
-}
-
 pub struct TranscriptionManager {
     transcription_pipeline_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     audio_sender: Mutex<Option<crossbeam::channel::Sender<Vec<f32>>>>,
     audio_receiver: Mutex<Option<crossbeam::channel::Receiver<Vec<f32>>>>,
     vad_engine: Arc<Mutex<Box<dyn VadEngine + Send>>>,
-    callback: Option<Arc<dyn TranscriptionCallback>>,
+    on_transcription_result: Option<Arc<dyn Fn(Option<TranscriptionResult>) + Send + Sync>>,
     whisper_context: Arc<Mutex<Option<Arc<WhisperContext>>>>,
 }
 
@@ -33,7 +29,7 @@ impl TranscriptionManager {
             audio_sender: Mutex::new(None),
             audio_receiver: Mutex::new(None),
             vad_engine,
-            callback: None,
+            on_transcription_result: None,
             whisper_context: Arc::new(Mutex::new(None)),
         })
     }
@@ -53,8 +49,11 @@ impl TranscriptionManager {
         Ok(())
     }
 
-    pub fn set_callback(&mut self, callback: Arc<dyn TranscriptionCallback>) {
-        self.callback = Some(callback);
+    pub fn set_callback(
+        &mut self,
+        callback: impl Fn(Option<TranscriptionResult>) + Send + Sync + 'static,
+    ) {
+        self.on_transcription_result = Some(Arc::new(callback));
     }
 
     pub fn get_whisper_context(&self) -> Arc<Mutex<Option<Arc<WhisperContext>>>> {
@@ -69,7 +68,7 @@ impl TranscriptionManager {
         *self.audio_receiver.lock().await = Some(receiver);
     }
 
-    pub async fn start_transcription_pipeline(&self) -> Result<()> {
+    pub async fn start_transcription_pipeline(&mut self) -> Result<()> {
         // stop any existing pipeline
         self.stop_transcription_pipeline().await?;
 
@@ -89,7 +88,7 @@ impl TranscriptionManager {
 
         let vad_engine = self.vad_engine.clone();
         let segmentation_model_path = get_or_download_model(PyannoteModel::Segmentation).await?;
-        let callback = self.callback.clone();
+        let on_transcription_result = self.on_transcription_result.clone();
 
         // start audio processing pipeline
         let pipeline_handle = tokio::spawn(async move {
@@ -123,7 +122,7 @@ impl TranscriptionManager {
             let transcription_processing_handle = tokio::spawn(async move {
                 while let Ok(transcription_result) = transcription_receiver.recv() {
                     // send transcription result via callback
-                    if let Some(ref callback) = callback {
+                    if let Some(ref on_transcription_result) = on_transcription_result {
                         if let Some(transcription_result) = transcription_result {
                             info!(
                                 "📝 Transcription result from '{}': '{}'",
@@ -131,10 +130,10 @@ impl TranscriptionManager {
                                 transcription_result.transcription
                             );
 
-                            callback.on_transcription_result(Some(transcription_result));
+                            on_transcription_result(Some(transcription_result));
                         } else {
                             info!("📝 No transcription received");
-                            callback.on_transcription_result(None);
+                            on_transcription_result(None);
                         }
                     } else {
                         warn!("No transcription callback")
@@ -169,7 +168,6 @@ impl TranscriptionManager {
 
         // drop the whisper context to free up memory
         *self.whisper_context.lock().await = None;
-        info!("Whisper model dropped to free memory");
 
         Ok(())
     }

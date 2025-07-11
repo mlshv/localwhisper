@@ -1,15 +1,19 @@
+use std::sync::Arc;
+
 use crate::{
     recording_manager::RecordingManger,
-    transcription_manager::{TranscriptionCallback, TranscriptionManager},
+    stt::TranscriptionResult,
+    transcription_manager::{TranscriptionManager},
 };
 use crossbeam::channel;
-use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
+use ts_rs::TS;
 
-#[derive(Debug, Clone)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 pub enum CoreState {
+    #[default]
     Idle,
     Recording,
     Transcribing,
@@ -18,9 +22,11 @@ pub enum CoreState {
 pub struct Core {
     pub state: CoreState,
     pub focused_app_pid: Option<i32>,
+    pub callback: Option<Arc<dyn CoreCallback>>,
 
     pub recording_manager: RecordingManger,
     pub transcription_manager: TranscriptionManager,
+
     stop_token: Option<CancellationToken>,
     audio_receiver: Option<channel::Receiver<Vec<f32>>>,
     runtime: Runtime,
@@ -28,15 +34,28 @@ pub struct Core {
 
 impl Core {
     pub fn new() -> anyhow::Result<Self> {
+        let transcription_manager = TranscriptionManager::new()?;
         Ok(Self {
             state: CoreState::Idle,
             focused_app_pid: None,
+            callback: None,
             recording_manager: RecordingManger::new(),
-            transcription_manager: TranscriptionManager::new()?,
+            transcription_manager,
             stop_token: None,
             audio_receiver: None,
             runtime: Runtime::new().unwrap(),
         })
+    }
+
+    pub fn set_state(&mut self, state: CoreState) {
+        self.state = state.clone();
+        
+        info!("set_state called");
+        
+        if let Some(callback) = &self.callback {
+            info!("callback found");
+            callback.on_state_change(state);
+        }
     }
 
     pub fn start_recording(&mut self) {
@@ -64,7 +83,7 @@ impl Core {
 
         self.stop_token = Some(stop_token);
         self.audio_receiver = Some(audio_receiver);
-        self.state = CoreState::Recording;
+        self.set_state(CoreState::Recording);
     }
 
     pub fn stop_recording(&mut self) {
@@ -73,12 +92,12 @@ impl Core {
         self.runtime.block_on(future).unwrap();
         self.stop_token = None;
         self.audio_receiver = None;
-        self.state = CoreState::Idle;
+        self.set_state(CoreState::Idle);
     }
 
     pub fn start_transcribing(&mut self) {
         info!("Core: start_transcribing called");
-        self.state = CoreState::Transcribing;
+        self.set_state(CoreState::Transcribing);
 
         let sender_future = self.transcription_manager.get_audio_sender();
         let _sender = self.runtime.block_on(sender_future);
@@ -90,7 +109,15 @@ impl Core {
         }
     }
 
-    pub fn set_transcription_callback(&mut self, callback: Arc<dyn TranscriptionCallback>) {
-        self.transcription_manager.set_callback(callback);
+    pub fn set_callback(&mut self, callback: Arc<dyn CoreCallback>) {
+        self.callback = Some(callback.clone());
+        self.transcription_manager.set_callback(move |result| {
+            callback.on_transcription_result(result);
+        });
     }
+}
+
+pub trait CoreCallback: Send + Sync {
+    fn on_state_change(&self, new_state: CoreState);
+    fn on_transcription_result(&self, result: Option<TranscriptionResult>);
 }

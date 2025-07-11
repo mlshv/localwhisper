@@ -3,6 +3,7 @@ extern crate objc;
 
 use std::sync::{Arc, Mutex};
 use std::thread;
+use tokio::sync::Mutex as TokioMutex;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -11,6 +12,7 @@ mod audio;
 mod core;
 mod models;
 mod recording_manager;
+mod state;
 mod stt;
 mod transcription_manager;
 mod tray;
@@ -20,10 +22,11 @@ mod window_ext;
 
 use tracing::{info, warn};
 
-use crate::core::{Core, CoreState};
+use crate::core::{Core, CoreCallback, CoreState};
+use crate::state::AppState;
 use crate::stt::TranscriptionResult;
-use crate::transcription_manager::TranscriptionCallback;
 use crate::tray::create_tray;
+use crate::window::prepare_recording_window;
 use window::{hide_recording_window, show_recording_window};
 
 #[tauri::command]
@@ -32,20 +35,26 @@ fn hide_recording_window_command(app: AppHandle) {
     hide_recording_window(&app);
 }
 
+#[tauri::command]
+async fn get_state(state: tauri::State<'_, TokioMutex<AppState>>) -> Result<AppState, String> {
+    Ok(AppState::get_state(&state).await)
+}
+
 struct AppTranscriptionCallback {
     app_handle: AppHandle,
     core: Arc<Mutex<Core>>,
 }
 
-impl TranscriptionCallback for AppTranscriptionCallback {
+impl CoreCallback for AppTranscriptionCallback {
     fn on_transcription_result(&self, result: Option<TranscriptionResult>) {
-        hide_recording_window(&self.app_handle);
-
         if let Ok(mut core) = self.core.lock() {
-            core.state = CoreState::Idle;
+            core.set_state(CoreState::Idle);
 
             if let Some(result) = result {
                 if let Some(pid) = core.focused_app_pid {
+                    core.focused_app_pid = None;
+                    hide_recording_window(&self.app_handle);
+
                     info!(
                         "Recording stopped, attempting to paste text to PID: {}",
                         pid
@@ -57,12 +66,33 @@ impl TranscriptionCallback for AppTranscriptionCallback {
                         utils::mac_integration::paste_text_to_app(pid, &result.transcription);
                     });
                 } else {
-                    warn!("No focused app PID stored, cannot paste text");
+                    let app = self.app_handle.clone();
+                    let text = result.transcription.clone();
+
+                    info!("Setting app state");
+
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app.try_state::<tokio::sync::Mutex<AppState>>() {
+                            AppState::set(&state, &app, |s| s.transcription = Some(text)).await;
+                        }
+                    });
                 }
             } else {
                 info!("No transcription received");
             }
         }
+    }
+
+    fn on_state_change(&self, new_state: CoreState) {
+        info!("on state change!");
+        let app = self.app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            info!("on state change async move!");
+            if let Some(state) = app.try_state::<TokioMutex<AppState>>() {
+                info!("on state change async move try_state!");
+                AppState::set(&state, &app, |s| s.core_state = new_state).await;
+            }
+        });
     }
 }
 
@@ -71,10 +101,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
+        .manage(TokioMutex::new(AppState::default()))
         .setup(|app| {
             let app_handle = app.handle();
 
             create_tray(&app_handle)?;
+            prepare_recording_window(&app_handle);
 
             let core = Arc::new(Mutex::new(Core::new()?));
 
@@ -85,7 +117,7 @@ pub fn run() {
             };
 
             if let Ok(mut core_instance) = core.lock() {
-                core_instance.set_transcription_callback(Arc::new(callback));
+                core_instance.set_callback(Arc::new(callback));
             }
 
             let activation_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
@@ -156,7 +188,10 @@ pub fn run() {
             // it makes it possible to run the app in the background without dock icon
             Ok(app.set_activation_policy(tauri::ActivationPolicy::Accessory))
         })
-        .invoke_handler(tauri::generate_handler![hide_recording_window_command])
+        .invoke_handler(tauri::generate_handler![
+            hide_recording_window_command,
+            get_state
+        ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| match event {
