@@ -114,24 +114,9 @@ fn insert_text_with_a11y(text: &str) -> Result<(), String> {
 
     let focused_element = get_focused_element()?;
     let cf_text = CFString::new(text);
-    let value_attr = CFString::new("AXValue");
+    let selected_text_attr = CFString::new("AXSelectedText");
 
     let result = unsafe {
-        AXUIElementSetAttributeValue(
-            focused_element.as_concrete_TypeRef() as *mut _,
-            value_attr.as_concrete_TypeRef() as *const _,
-            cf_text.as_concrete_TypeRef() as *const _
-        )
-    };
-    
-    if result == 0 {
-        info!("Successfully set text via AXValue");
-        return Ok(());
-    }
-
-    warn!("Setting AXValue failed with code {}. Trying AXSelectedText.", result);
-    let selected_text_attr = CFString::new("AXSelectedText");
-    let result2 = unsafe {
         AXUIElementSetAttributeValue(
             focused_element.as_concrete_TypeRef() as *mut _,
             selected_text_attr.as_concrete_TypeRef() as *const _,
@@ -139,11 +124,11 @@ fn insert_text_with_a11y(text: &str) -> Result<(), String> {
         )
     };
 
-    if result2 == 0 {
+    if result == 0 {
         info!("Successfully inserted text via AXSelectedText");
         Ok(())
     } else {
-        let error_message = format!("All A11Y text insertion methods failed. Error codes: AXValue({}), AXSelectedText({})", result, result2);
+        let error_message = format!("A11Y text insertion via AXSelectedText failed with code {}", result);
         error!("{}", error_message);
         Err(error_message)
     }
