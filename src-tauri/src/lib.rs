@@ -6,6 +6,7 @@ use std::thread;
 use tokio::sync::Mutex as TokioMutex;
 
 use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 mod audio;
@@ -13,6 +14,7 @@ mod core;
 mod models;
 mod recording_manager;
 mod state;
+mod storage_manager;
 mod stt;
 mod transcription_manager;
 mod tray;
@@ -24,6 +26,7 @@ use tracing::{info, warn};
 
 use crate::core::{Core, CoreCallback, CoreState};
 use crate::state::AppState;
+use crate::storage_manager::StorageManager;
 use crate::stt::TranscriptionResult;
 use crate::tray::create_tray;
 use crate::window::prepare_recording_window;
@@ -40,12 +43,12 @@ async fn get_state(state: tauri::State<'_, TokioMutex<AppState>>) -> Result<AppS
     Ok(AppState::get_state(&state).await)
 }
 
-struct AppTranscriptionCallback {
+struct AppCoreCallback {
     app_handle: AppHandle,
     core: Arc<Mutex<Core>>,
 }
 
-impl CoreCallback for AppTranscriptionCallback {
+impl CoreCallback for AppCoreCallback {
     fn on_transcription_result(&self, result: Option<TranscriptionResult>) {
         if let Ok(mut core) = self.core.lock() {
             core.set_state(CoreState::Idle);
@@ -90,12 +93,9 @@ impl CoreCallback for AppTranscriptionCallback {
     }
 
     fn on_state_change(&self, new_state: CoreState) {
-        info!("on state change!");
         let app = self.app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            info!("on state change async move!");
             if let Some(state) = app.try_state::<TokioMutex<AppState>>() {
-                info!("on state change async move try_state!");
                 AppState::set(&state, &app, |s| s.core_state = new_state).await;
             }
         });
@@ -105,6 +105,7 @@ impl CoreCallback for AppTranscriptionCallback {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .manage(TokioMutex::new(AppState::default()))
@@ -114,10 +115,33 @@ pub fn run() {
             create_tray(&app_handle)?;
             prepare_recording_window(&app_handle);
 
+            let storage_manager = match StorageManager::new(
+                &app_handle
+                    .path()
+                    .app_data_dir()
+                    .expect("Could not resolve app data dir"),
+            ) {
+                Ok(sm) => sm,
+                Err(e) => {
+                    app.dialog()
+                        .message(&format!("Unable to initialize storage manager: {}", e))
+                        .kind(MessageDialogKind::Error)
+                        .title("Error")
+                        .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                        .blocking_show();
+
+                    std::process::exit(0x1);
+                }
+            };
+
+            info!(
+                "is_whisper_model_downloaded: {}",
+                storage_manager.is_whisper_model_downloaded
+            );
+
             let core = Arc::new(Mutex::new(Core::new()?));
 
-            // create and set the transcription callback
-            let callback = AppTranscriptionCallback {
+            let callback = AppCoreCallback {
                 app_handle: app_handle.clone(),
                 core: core.clone(),
             };
