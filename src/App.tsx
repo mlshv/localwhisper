@@ -13,9 +13,13 @@ function App() {
 	}, []);
 
 	return (
-		<main className="h-full flex items-center justify-center">
-			Status: {state.core_state}
-			{state.transcription}
+		<main className="h-full center">
+			<div className="text-sm pl-3 pt-2">
+				{state.core_state === 'Recording' && 'recording...'}
+				{state.core_state === 'Transcribing' && 'transcribing...'}
+				{state.core_state === 'Idle' && 'result'}
+			</div>
+			<div className="flex flex-col items-center justify-center">{state.transcription}</div>
 		</main>
 	);
 }

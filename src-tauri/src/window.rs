@@ -3,6 +3,7 @@ use tracing::error;
 
 use super::window_ext::WindowExt;
 
+const MAIN_WINDOW_NAME: &str = "main";
 const RECORDING_WINDOW_NAME: &str = "recording";
 
 pub fn prepare_recording_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -20,7 +21,6 @@ pub fn prepare_recording_window(app: &AppHandle) -> Option<WebviewWindow> {
             .center()
             .inner_size(600.0, 128.0)
             .resizable(false)
-            .always_on_top(true)
             .visible(false);
 
             match window_builder.build() {
@@ -44,6 +44,7 @@ pub fn prepare_recording_window(app: &AppHandle) -> Option<WebviewWindow> {
 pub fn show_recording_window(app: &AppHandle) {
     if let Some(window) = prepare_recording_window(&app) {
         window.set_transparent_titlebar(true, true);
+        window.set_always_on_top(true).ok();
         window.show().ok();
         window.set_focus().ok();
     }

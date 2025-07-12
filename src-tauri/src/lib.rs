@@ -55,6 +55,12 @@ impl CoreCallback for AppTranscriptionCallback {
                     core.focused_app_pid = None;
                     hide_recording_window(&self.app_handle);
 
+                    let app = self.app_handle.clone();
+                    let close_shortcut = Shortcut::new(None, Code::Escape);
+                    thread::spawn(move || {
+                        app.global_shortcut().unregister(close_shortcut).ok();
+                    });
+
                     info!(
                         "Recording stopped, attempting to paste text to PID: {}",
                         pid
@@ -173,9 +179,20 @@ pub fn run() {
                             } else if shortcut == &close_shortcut {
                                 hide_recording_window(&app);
                                 core.stop_recording();
-                                let app_clone = app.clone();
+
+                                let app_ = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    if let Some(state) =
+                                        app_.try_state::<tokio::sync::Mutex<AppState>>()
+                                    {
+                                        AppState::set(&state, &app_, |s| s.transcription = None)
+                                            .await;
+                                    }
+                                });
+
+                                let app = app.clone();
                                 thread::spawn(move || {
-                                    app_clone.global_shortcut().unregister(close_shortcut).ok();
+                                    app.global_shortcut().unregister(close_shortcut).ok();
                                 });
                             }
                         }
