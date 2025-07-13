@@ -3,8 +3,10 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>This application needs access to your microphone to record meeting audio.</string>
+    <string>localwhisper needs access to your microphone to record audio.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>This application needs access to system audio to record meeting audio.</string>
+    <string>localwhisper needs access to system audio to record audio.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>localwhisper needs accessibility permissions to paste text to other programs.</string>
 </dict>
 </plist>

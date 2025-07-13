@@ -96,8 +96,7 @@ pub fn process_with_whisper(
         .map_err(|e| anyhow::anyhow!("failed to create state: {:?}", e))?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
 
-    // explicit language settings speeds up realtime transcription
-    params.set_language(Some("ru"));
+    params.set_language(Some("auto"));
 
     // we also explicitly disable anything that prints to stdout
     params.set_print_special(false);

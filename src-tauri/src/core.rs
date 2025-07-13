@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    recording_manager::RecordingManger,
-    stt::TranscriptionResult,
-    transcription_manager::{TranscriptionManager},
+    recording_manager::RecordingManger, stt::TranscriptionResult,
+    transcription_manager::TranscriptionManager,
 };
 use crossbeam::channel;
 use tokio::runtime::Runtime;
@@ -33,8 +32,9 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new() -> anyhow::Result<Self> {
-        let transcription_manager = TranscriptionManager::new()?;
+    pub fn new(whisper_model_path: String) -> anyhow::Result<Self> {
+        let transcription_manager = TranscriptionManager::new(whisper_model_path)?;
+
         Ok(Self {
             state: CoreState::Idle,
             focused_app_pid: None,
@@ -49,9 +49,9 @@ impl Core {
 
     pub fn set_state(&mut self, state: CoreState) {
         self.state = state.clone();
-        
+
         info!("set_state called");
-        
+
         if let Some(callback) = &self.callback {
             info!("callback found");
             callback.on_state_change(state);

@@ -1,9 +1,15 @@
 #[cfg(target_os = "macos")]
 extern crate objc;
 
+use anyhow::Result;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tokio::sync::Mutex as TokioMutex;
+
+use tracing::{error, info, warn};
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::prelude::*;
+use tracing_subscriber::EnvFilter;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -19,10 +25,9 @@ mod stt;
 mod transcription_manager;
 mod tray;
 mod utils;
+mod whisper_model;
 mod window;
 mod window_ext;
-
-use tracing::{info, warn};
 
 use crate::core::{Core, CoreCallback, CoreState};
 use crate::state::AppState;
@@ -102,8 +107,59 @@ impl CoreCallback for AppCoreCallback {
     }
 }
 
+fn setup_logging(app: AppHandle) -> Result<()> {
+    // set up rolling file appender
+    let logs_path = app
+        .path()
+        .home_dir()
+        .unwrap()
+        .join("Library")
+        .join("Logs")
+        .join("app.localwhisper");
+
+    let panic_logs_path = logs_path.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(panic_logs_path.join("panic.log"))
+            .unwrap();
+        writeln!(file, "Panic occurred: {:?}", info).unwrap();
+    }));
+
+    let file_appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("localwhisper")
+        .filename_suffix("log")
+        .max_log_files(5)
+        .build(logs_path)?;
+
+    // Create a custom layer for file logging
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(file_appender)
+        .with_ansi(false)
+        .with_filter(EnvFilter::new("info"));
+
+    // Create a custom layer for console logging
+    let console_layer = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stdout)
+        .with_filter(EnvFilter::from_default_env());
+
+    // Initialize the tracing subscriber with both layers
+    tracing_subscriber::registry()
+        .with(file_layer)
+        .with(console_layer)
+        .init();
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    info!("pub fn run");
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -111,6 +167,8 @@ pub fn run() {
         .manage(TokioMutex::new(AppState::default()))
         .setup(|app| {
             let app_handle = app.handle();
+
+            setup_logging(app_handle.clone()).ok();
 
             create_tray(&app_handle)?;
             prepare_recording_window(&app_handle);
@@ -139,7 +197,47 @@ pub fn run() {
                 storage_manager.is_whisper_model_downloaded
             );
 
-            let core = Arc::new(Mutex::new(Core::new()?));
+            let whisper_model_path = storage_manager.get_whisper_model_path();
+
+            if !storage_manager.is_whisper_model_downloaded {
+                let app_handle_clone = app_handle.clone();
+                app_handle
+                    .dialog()
+                    .message("Whisper model not found. It will be downloaded in the background.")
+                    .kind(MessageDialogKind::Info)
+                    .title("Model download")
+                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                    .show(move |_| {
+                        info!("Starting whisper model download");
+                        thread::spawn(move || match storage_manager.download_whisper_model() {
+                            Ok(_) => {
+                                app_handle_clone
+                                    .dialog()
+                                    .message(
+                                        "Whisper model has been downloaded. Please restart the app",
+                                    )
+                                    .kind(MessageDialogKind::Info)
+                                    .title("Model downloaded")
+                                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                                    .blocking_show();
+
+                                std::process::exit(0x0);
+                            }
+                            Err(e) => {
+                                error!("Failed to download whisper model: {}", e);
+                                app_handle_clone
+                                    .dialog()
+                                    .message(&format!("Failed to download whisper model: {}", e))
+                                    .kind(MessageDialogKind::Error)
+                                    .title("Error")
+                                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                                    .blocking_show();
+                            }
+                        });
+                    });
+            }
+
+            let core = Arc::new(Mutex::new(Core::new(whisper_model_path)?));
 
             let callback = AppCoreCallback {
                 app_handle: app_handle.clone(),
@@ -166,11 +264,15 @@ pub fn run() {
 
                                 match core.state {
                                     CoreState::Idle => {
+                                        let current_thread = std::thread::current();
+                                        let thread_name = current_thread.name().unwrap_or("unknown");
+                                        info!("Thread name: {}", thread_name);
                                         if !utils::mac_integration::is_a11y_enabled() {
                                             warn!(
                                                 "Accessibility is not enabled, cannot paste text"
                                             );
                                         } else {
+                                            info!("a11y is enabled");
                                             if let Some(pid) =
                                                 utils::mac_integration::get_focused_app_pid()
                                             {
@@ -181,6 +283,7 @@ pub fn run() {
                                             }
                                         }
 
+                                        info!("Showing recording window");
                                         show_recording_window(&app);
                                         core.start_recording();
 

@@ -5,11 +5,12 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use whisper_rs::WhisperContext;
 
-use crate::models::{get_or_download_model, PyannoteModel};
+use crate::models::{get_bundled_model_path, PyannoteModel};
 use crate::stt::{self, process_audio_input, TranscriptionResult};
 use crate::stt::{SileroVad, VadEngine};
 
 pub struct TranscriptionManager {
+    whisper_model_path: String,
     transcription_pipeline_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     audio_sender: Mutex<Option<crossbeam::channel::Sender<Vec<f32>>>>,
     audio_receiver: Mutex<Option<crossbeam::channel::Receiver<Vec<f32>>>>,
@@ -19,12 +20,13 @@ pub struct TranscriptionManager {
 }
 
 impl TranscriptionManager {
-    pub fn new() -> Result<Self> {
+    pub fn new(whisper_model_path: String) -> Result<Self> {
         let vad_engine = Arc::new(Mutex::new(
             Box::new(SileroVad::new()?) as Box<dyn VadEngine + Send>
         ));
 
         Ok(Self {
+            whisper_model_path,
             transcription_pipeline_handle: Mutex::new(None),
             audio_sender: Mutex::new(None),
             audio_receiver: Mutex::new(None),
@@ -87,7 +89,7 @@ impl TranscriptionManager {
         };
 
         let vad_engine = self.vad_engine.clone();
-        let segmentation_model_path = get_or_download_model(PyannoteModel::Segmentation).await?;
+        let segmentation_model_path = get_bundled_model_path(PyannoteModel::Segmentation).await?;
         let on_transcription_result = self.on_transcription_result.clone();
 
         // start audio processing pipeline
