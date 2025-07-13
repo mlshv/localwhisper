@@ -15,8 +15,8 @@ use accessibility_sys::AXUIElementSetAttributeValue;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {}
 
-pub fn is_a11y_enabled() -> bool {
-    info!("inside is_a11y_enabled");
+pub fn request_a11y_permission() -> bool {
+    info!("inside request_a11y_permission");
     let accessibility_enabled = unsafe {
         use core_foundation::dictionary::CFDictionaryRef;
 
@@ -40,6 +40,21 @@ pub fn is_a11y_enabled() -> bool {
     }
 
     accessibility_enabled
+}
+
+pub fn is_a11y_allowed() -> bool {
+    let accessibility_enabled = unsafe {
+        use core_foundation::dictionary::CFDictionaryRef;
+
+        #[link(name = "ApplicationServices", kind = "framework")]
+        unsafe extern "C" {
+            fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+        }
+
+        AXIsProcessTrustedWithOptions(std::ptr::null())
+    };
+
+    return accessibility_enabled;
 }
 
 fn is_text_input_role(role: &str) -> bool {

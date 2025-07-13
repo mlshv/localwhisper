@@ -69,9 +69,12 @@ impl Core {
         self.runtime.block_on(set_receiver_future);
 
         // start warm-up in parallel - don't wait for it
+        let model_path = self.transcription_manager.whisper_model_path.clone();
         let whisper_context = self.transcription_manager.get_whisper_context();
         self.runtime.spawn(async move {
-            if let Err(e) = TranscriptionManager::warm_up_with_context(whisper_context).await {
+            if let Err(e) =
+                TranscriptionManager::warm_up_with_context(&model_path, whisper_context).await
+            {
                 info!("Failed to warm up transcription manager: {}", e);
             }
         });

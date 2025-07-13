@@ -34,8 +34,9 @@ use crate::state::AppState;
 use crate::storage_manager::StorageManager;
 use crate::stt::TranscriptionResult;
 use crate::tray::create_tray;
-use crate::window::prepare_recording_window;
-use window::{hide_recording_window, show_recording_window};
+use crate::window::{
+    hide_recording_window, prepare_recording_window, show_main_window, show_recording_window,
+};
 
 #[tauri::command]
 fn hide_recording_window_command(app: AppHandle) {
@@ -46,6 +47,53 @@ fn hide_recording_window_command(app: AppHandle) {
 #[tauri::command]
 async fn get_state(state: tauri::State<'_, TokioMutex<AppState>>) -> Result<AppState, String> {
     Ok(AppState::get_state(&state).await)
+}
+
+#[tauri::command]
+async fn download_whisper_model(app_handle: AppHandle) -> Result<(), String> {
+    let storage_manager =
+        StorageManager::new(&app_handle.path().app_data_dir().unwrap()).map_err(|e| e.to_string())?;
+
+    let app = app_handle.clone();
+    tokio::spawn(async move {
+        let download_result = storage_manager
+            .download_whisper_model(move |downloaded, total| {
+                let progress = (downloaded as f64 / total as f64 * 100.0) as u8;
+                let app = app.clone();
+
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = app.try_state::<TokioMutex<AppState>>() {
+                        AppState::set(&state, &app, |s| {
+                            s.whisper_model_download_progress = progress;
+                        }).await;
+                    }
+                });
+            })
+            .await;
+
+        let app_handle_clone = app_handle.clone();
+        if download_result.is_ok() {
+            if let Some(state) = app_handle_clone.try_state::<tokio::sync::Mutex<AppState>>() {
+                AppState::set(&state, &app_handle_clone, |s| {
+                    s.is_whisper_model_downloaded = true
+                })
+                .await;
+            }
+            info!("Whisper model downloaded successfully.");
+        } else {
+            error!(
+                "Failed to download whisper model: {}",
+                download_result.err().unwrap()
+            );
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+fn request_a11y_permission() -> bool {
+    return utils::mac_integration::request_a11y_permission();
 }
 
 struct AppCoreCallback {
@@ -82,8 +130,6 @@ impl CoreCallback for AppCoreCallback {
                 } else {
                     let app = self.app_handle.clone();
                     let text = result.transcription.clone();
-
-                    info!("Setting app state");
 
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app.try_state::<tokio::sync::Mutex<AppState>>() {
@@ -158,8 +204,6 @@ fn setup_logging(app: AppHandle) -> Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    info!("pub fn run");
-
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -169,6 +213,7 @@ pub fn run() {
             let app_handle = app.handle();
 
             setup_logging(app_handle.clone()).ok();
+            info!("\n┌─────────────────────────────────────────┐\n│              localwhisper               │\n└─────────────────────────────────────────┘");
 
             create_tray(&app_handle)?;
             prepare_recording_window(&app_handle);
@@ -192,14 +237,31 @@ pub fn run() {
                 }
             };
 
-            info!(
-                "is_whisper_model_downloaded: {}",
-                storage_manager.is_whisper_model_downloaded
-            );
-
             let whisper_model_path = storage_manager.get_whisper_model_path();
 
-            if !storage_manager.is_whisper_model_downloaded {
+            // check onboarding conditions: model download and accessibility permission
+            let is_whisper_model_downloaded = storage_manager.is_whisper_model_downloaded;
+            let is_a11y_allowed = utils::mac_integration::is_a11y_allowed();
+
+            let app_ = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(state) = app_.try_state::<tokio::sync::Mutex<AppState>>() {
+                    AppState::set(&state, &app_, |s| {
+                        s.is_whisper_model_downloaded = is_whisper_model_downloaded;
+                        s.is_a11y_allowed = is_a11y_allowed;
+                }).await;
+                }
+            });
+            // if model or a11y not ready, show main window and skip recording hotkey
+            if !is_whisper_model_downloaded || !is_a11y_allowed {
+                info!("Showing main window");
+                show_main_window(&app_handle);
+                return Ok(());
+            }
+
+            info!("All good, launching the app");
+
+            if !is_whisper_model_downloaded {
                 let app_handle_clone = app_handle.clone();
                 app_handle
                     .dialog()
@@ -209,29 +271,32 @@ pub fn run() {
                     .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
                     .show(move |_| {
                         info!("Starting whisper model download");
-                        thread::spawn(move || match storage_manager.download_whisper_model() {
-                            Ok(_) => {
-                                app_handle_clone
-                                    .dialog()
-                                    .message(
-                                        "Whisper model has been downloaded. Please restart the app",
-                                    )
-                                    .kind(MessageDialogKind::Info)
-                                    .title("Model downloaded")
-                                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
-                                    .blocking_show();
+                        let rt = tokio::runtime::Runtime::new().unwrap();
+                        rt.block_on(async {
+                            match storage_manager.download_whisper_model(|_, _ | {}).await {
+                                Ok(_) => {
+                                    app_handle_clone
+                                        .dialog()
+                                        .message(
+                                            "Whisper model has been downloaded. Please restart the app",
+                                        )
+                                        .kind(MessageDialogKind::Info)
+                                        .title("Model downloaded")
+                                        .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                                        .blocking_show();
 
-                                std::process::exit(0x0);
-                            }
-                            Err(e) => {
-                                error!("Failed to download whisper model: {}", e);
-                                app_handle_clone
-                                    .dialog()
-                                    .message(&format!("Failed to download whisper model: {}", e))
-                                    .kind(MessageDialogKind::Error)
-                                    .title("Error")
-                                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
-                                    .blocking_show();
+                                    std::process::exit(0x0);
+                                }
+                                Err(e) => {
+                                    error!("Failed to download whisper model: {}", e);
+                                    app_handle_clone
+                                        .dialog()
+                                        .message(&format!("Failed to download whisper model: {}", e))
+                                        .kind(MessageDialogKind::Error)
+                                        .title("Error")
+                                        .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
+                                        .blocking_show();
+                                }
                             }
                         });
                     });
@@ -267,7 +332,7 @@ pub fn run() {
                                         let current_thread = std::thread::current();
                                         let thread_name = current_thread.name().unwrap_or("unknown");
                                         info!("Thread name: {}", thread_name);
-                                        if !utils::mac_integration::is_a11y_enabled() {
+                                        if !utils::mac_integration::request_a11y_permission() {
                                             warn!(
                                                 "Accessibility is not enabled, cannot paste text"
                                             );
@@ -334,7 +399,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             hide_recording_window_command,
-            get_state
+            get_state,
+            download_whisper_model,
+            request_a11y_permission
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

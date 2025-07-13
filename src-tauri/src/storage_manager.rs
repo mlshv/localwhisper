@@ -1,6 +1,10 @@
 use crate::whisper_model;
 use anyhow::Result;
+use futures_util::StreamExt;
+use hf_hub::{api::sync::Api, Repo, RepoType};
 use std::path::PathBuf;
+use tokio::fs::File;
+use tokio::io::AsyncWriteExt;
 use tracing::{error, info};
 
 pub struct StorageManager {
@@ -23,15 +27,33 @@ impl StorageManager {
 
         let models_dir = storage_dir.join("models");
         std::fs::create_dir_all(&models_dir)?;
+
+        // clean up partial downloads
+        let partial_downloads = StorageManager::list_files(&models_dir)
+            .into_iter()
+            .filter(|f| f.ends_with(".part"))
+            .collect::<Vec<String>>();
+
+        for file in partial_downloads {
+            let path = models_dir.join(file);
+            info!("Removing partial download: {}", path.display());
+            if let Err(e) = std::fs::remove_file(&path) {
+                error!("Failed to remove partial download: {}", e);
+            }
+        }
+
         let model_files = StorageManager::list_files(&models_dir);
-        let mut is_whisper_model_downloaded = model_files
-            .iter()
-            .any(|f| f == "ggml-large-v3-turbo.bin");
+        let mut is_whisper_model_downloaded =
+            model_files.iter().any(|f| f == "ggml-large-v3-turbo.bin");
         if !is_whisper_model_downloaded {
             if let Some(src_path) = whisper_model::cached_model_path() {
                 let dest_path = models_dir.join("ggml-large-v3-turbo.bin");
                 std::fs::copy(&src_path, &dest_path)?;
-                info!("found whisper model in cache and copied to {}", dest_path.display());
+                info!(
+                    "found whisper model in cache {} and copied to {}",
+                    src_path.to_str().unwrap(),
+                    dest_path.display()
+                );
                 is_whisper_model_downloaded = true;
             }
         }
@@ -44,14 +66,51 @@ impl StorageManager {
     }
 
     pub fn get_whisper_model_path(&self) -> String {
-        self.models_dir.join("ggml-large-v3-turbo.bin").to_str().unwrap().to_string()
+        self.models_dir
+            .join("ggml-large-v3-turbo.bin")
+            .to_str()
+            .unwrap()
+            .to_string()
     }
 
-    pub fn download_whisper_model(&self) -> Result<()> {
-        info!("Downloading whisper model into {}", self.models_dir.display());
-        let src_path = whisper_model::download_whisper_model()?;
-        let dest_path = self.models_dir.join("ggml-large-v3-turbo.bin");
-        std::fs::copy(&src_path, &dest_path)?;
+    pub async fn download_whisper_model<F>(&self, on_progress: F) -> Result<()>
+    where
+        F: Fn(u64, u64) + Send + Sync + 'static,
+    {
+        info!(
+            "Downloading whisper model into {}",
+            self.models_dir.display()
+        );
+
+        let api = Api::new()?;
+        let repo = Repo::with_revision(
+            "ggerganov/whisper.cpp".to_string(),
+            RepoType::Model,
+            "main".to_string(),
+        );
+        let url = api.repo(repo).url("ggml-large-v3-turbo.bin");
+
+        let response = reqwest::get(&url).await?;
+        let total_size = response
+            .content_length()
+            .ok_or_else(|| anyhow::anyhow!("Failed to get content length"))?;
+
+        let partial_dest_path = self.models_dir.join("ggml-large-v3-turbo.bin.part");
+        let mut dest = File::create(&partial_dest_path).await?;
+        let mut stream = response.bytes_stream();
+        let mut downloaded: u64 = 0;
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            dest.write_all(&chunk).await?;
+            downloaded += chunk.len() as u64;
+            on_progress(downloaded, total_size);
+        }
+
+        let final_dest_path = self.models_dir.join("ggml-large-v3-turbo.bin");
+        tokio::fs::rename(partial_dest_path, &final_dest_path).await?;
+
+        info!("Whisper model downloaded successfully.");
         Ok(())
     }
 

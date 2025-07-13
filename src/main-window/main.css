@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+html,
+body {
+	overscroll-behavior: none;
+}
+
+body {
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+}

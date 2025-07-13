@@ -126,11 +126,7 @@ pub fn process_with_whisper(
     Ok(transcript.trim().to_string())
 }
 
-pub fn load_whisper() -> Result<Arc<WhisperContext>, anyhow::Error> {
-    // TODO: download model instead of using local hard-coded path
-    // example: https://github.com/mediar-ai/screenpipe/blob/8e84fd51fed3183b90ad1d0cdfd6fe89c6b41816/screenpipe-audio/src/transcription/whisper/model.rs#L8
-    let model_path =
-        "/Users/m/code/lfg/huddlenote/.ai/context/whisper.cpp/models/ggml-large-v3-turbo.bin";
+pub fn load_whisper(model_path: &str) -> Result<Arc<WhisperContext>, anyhow::Error> {
     println!("Loading whisper model from {}...", model_path);
 
     let ctx = Arc::new(

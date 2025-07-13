@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { initStateSync, useAppState } from './state';
+import { initStateSync, useAppState } from '../state';
 
 function App() {
 	const { state } = useAppState();

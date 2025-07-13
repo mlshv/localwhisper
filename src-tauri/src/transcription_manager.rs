@@ -10,7 +10,7 @@ use crate::stt::{self, process_audio_input, TranscriptionResult};
 use crate::stt::{SileroVad, VadEngine};
 
 pub struct TranscriptionManager {
-    whisper_model_path: String,
+    pub whisper_model_path: String,
     transcription_pipeline_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     audio_sender: Mutex<Option<crossbeam::channel::Sender<Vec<f32>>>>,
     audio_receiver: Mutex<Option<crossbeam::channel::Receiver<Vec<f32>>>>,
@@ -38,11 +38,12 @@ impl TranscriptionManager {
 
     // separate function for async warm-up that can be used in parallel
     pub async fn warm_up_with_context(
+        whisper_model_path: &str,
         whisper_context: Arc<Mutex<Option<Arc<WhisperContext>>>>,
     ) -> Result<()> {
         info!("Warming up TranscriptionManager - loading Whisper model...");
 
-        let loaded_context = stt::load_whisper()
+        let loaded_context = stt::load_whisper(whisper_model_path)
             .map_err(|e| anyhow::anyhow!("Failed to load whisper during warm_up: {}", e))?;
 
         *whisper_context.lock().await = Some(loaded_context);
@@ -85,7 +86,8 @@ impl TranscriptionManager {
             context
         } else {
             info!("Loading Whisper model (not preloaded)");
-            stt::load_whisper().map_err(|e| anyhow::anyhow!("Failed to load whisper: {}", e))?
+            stt::load_whisper(&self.whisper_model_path)
+                .map_err(|e| anyhow::anyhow!("Failed to load whisper: {}", e))?
         };
 
         let vad_engine = self.vad_engine.clone();

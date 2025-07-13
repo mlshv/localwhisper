@@ -2543,6 +2543,7 @@ dependencies = [
  "cpal",
  "crossbeam",
  "dirs",
+ "futures-util",
  "hf-hub",
  "lazy_static",
  "ndarray",

@@ -1,6 +1,6 @@
-use ts_rs::TS;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
+use ts_rs::TS;
 
 use crate::core::CoreState;
 
@@ -11,6 +11,9 @@ pub struct AppState {
     pub selected_input_device: Option<String>,
     pub input_devices: Vec<String>,
     pub transcription: Option<String>,
+    pub is_whisper_model_downloaded: bool,
+    pub is_a11y_allowed: bool,
+    pub whisper_model_download_progress: u8,
 }
 
 impl AppState {
