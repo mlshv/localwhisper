@@ -2,15 +2,17 @@ use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
+use std::sync::Arc;
 
 use crate::audio::{capture_thread::spawn_continuous_audio_capture_thread, raw_audio::RawAudio};
 use crate::stt::TARGET_SAMPLE_RATE;
-use crate::utils::audio::{audio_to_mono, normalize_v2, resample};
+use crate::utils::audio::{audio_to_mono, normalize_v2, resample, calculate_rms_percentage};
 use tracing::{error, info};
 
 pub struct RecordingManger {
     stop_token: Mutex<Option<CancellationToken>>,
     audio_sender: Mutex<Option<crossbeam::channel::Sender<Vec<f32>>>>,
+    on_audio_level: Option<Arc<dyn Fn(f32) + Send + Sync>>,
 }
 
 const RAW_AUDIO_BUFFER_SIZE: usize = 1024;
@@ -20,7 +22,15 @@ impl RecordingManger {
         Self {
             stop_token: Mutex::new(None),
             audio_sender: Mutex::new(None),
+            on_audio_level: None,
         }
+    }
+
+    pub fn set_audio_level_callback(
+        &mut self,
+        callback: impl Fn(f32) + Send + Sync + 'static,
+    ) {
+        self.on_audio_level = Some(Arc::new(callback));
     }
 
     pub async fn start_audio_capture(
@@ -37,6 +47,9 @@ impl RecordingManger {
             .map(|d| d.name().unwrap_or("Unknown Device".to_string()));
 
         let device = selected_input_device.or(default_device).unwrap();
+
+        // clone the callback for use in the async task
+        let audio_level_callback = self.on_audio_level.clone();
 
         // start microphone capture
         tokio::spawn(async move {
@@ -71,6 +84,12 @@ impl RecordingManger {
                                     };
 
                                 let normalized_packet = normalize_v2(&resampled_packet);
+
+                                // calculate and send audio level if callback is set
+                                if let Some(ref callback) = audio_level_callback {
+                                    let audio_level = calculate_rms_percentage(&resampled_packet);
+                                    callback(audio_level);
+                                }
 
                                 if let Err(e) = audio_sender.send(normalized_packet) {
                                     error!("(Audio Thread) Error sending audio: {}", e);

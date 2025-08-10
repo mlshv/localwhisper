@@ -5,7 +5,7 @@ mod resample;
 mod spectral_subtraction;
 mod level;
 
-pub use level::calculate_audio_level;
+pub use level::{calculate_audio_level, calculate_rms_percentage};
 pub use to_mono::audio_to_mono;
 pub use normalization::normalize_v2;
 pub use resample::resample;

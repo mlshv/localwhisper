@@ -46,7 +46,7 @@ pub fn show_recording_window(app: &AppHandle) {
         window.set_transparent_titlebar(true, true);
         window.set_always_on_top(true).ok();
         window.show().ok();
-        window.set_focus().ok();
+        // window.set_focus().ok();
     }
 }
 

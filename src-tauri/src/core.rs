@@ -20,7 +20,6 @@ pub enum CoreState {
 
 pub struct Core {
     pub state: CoreState,
-    pub focused_app_pid: Option<i32>,
     pub callback: Option<Arc<dyn CoreCallback>>,
 
     pub recording_manager: RecordingManger,
@@ -37,7 +36,6 @@ impl Core {
 
         Ok(Self {
             state: CoreState::Idle,
-            focused_app_pid: None,
             callback: None,
             recording_manager: RecordingManger::new(),
             transcription_manager,
@@ -114,13 +112,21 @@ impl Core {
 
     pub fn set_callback(&mut self, callback: Arc<dyn CoreCallback>) {
         self.callback = Some(callback.clone());
+        
+        let callback_clone1 = callback.clone();
         self.transcription_manager.set_callback(move |result| {
-            callback.on_transcription_result(result);
+            callback_clone1.on_transcription_result(result);
         });
+        
+        let callback_clone2 = callback.clone();
+        self.recording_manager.set_audio_level_callback(move |audio_level| {
+            callback_clone2.on_audio_level(audio_level);
+        })
     }
 }
 
 pub trait CoreCallback: Send + Sync {
     fn on_state_change(&self, new_state: CoreState);
     fn on_transcription_result(&self, result: Option<TranscriptionResult>);
+    fn on_audio_level(&self, payload: f32);
 }

@@ -12,11 +12,6 @@ type AudioStreamPayload = {
 	timestamp: number;
 };
 
-type AudioLevelPayload = {
-	level: number;
-	device_name: string;
-};
-
 type Store = {
 	state: AppState;
 	setState: (s: AppState) => void;
@@ -71,7 +66,7 @@ export function useAudioStream(onAudioData?: (data: AudioStreamPayload) => void)
 	}, [onAudioData]);
 }
 
-export function useAudioLevel(onLevelUpdate?: (level: AudioLevelPayload) => void) {
+export function useAudioLevel(onLevelUpdate?: (level: number) => void) {
 	const unlistenRef = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
@@ -80,7 +75,7 @@ export function useAudioLevel(onLevelUpdate?: (level: AudioLevelPayload) => void
 				unlistenRef.current();
 			}
 
-			unlistenRef.current = await listen<AudioLevelPayload>('audio-level', (event) => {
+			unlistenRef.current = await listen<number>('audio-level', (event) => {
 				onLevelUpdate?.(event.payload);
 			});
 		};

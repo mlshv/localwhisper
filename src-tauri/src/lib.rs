@@ -11,7 +11,7 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -96,38 +96,53 @@ fn request_a11y_permission() -> bool {
     return utils::mac_integration::request_a11y_permission();
 }
 
-struct AppCoreCallback {
+struct AppHandler {
     app_handle: AppHandle,
     core: Arc<Mutex<Core>>,
+    #[cfg(target_os = "macos")]
+    focused_element: Arc<Mutex<Option<utils::thread_safe_axuielement::ThreadSafeAXUIElement>>>,
 }
 
-impl CoreCallback for AppCoreCallback {
+impl CoreCallback for AppHandler {
     fn on_transcription_result(&self, result: Option<TranscriptionResult>) {
         if let Ok(mut core) = self.core.lock() {
             core.set_state(CoreState::Idle);
 
             if let Some(result) = result {
-                if let Some(pid) = core.focused_app_pid {
-                    core.focused_app_pid = None;
-                    hide_recording_window(&self.app_handle);
+                #[cfg(target_os = "macos")]
+                if let Ok(mut focused_elem) = self.focused_element.lock() {
+                    if let Some(element) = focused_elem.take() {
+                        hide_recording_window(&self.app_handle);
 
-                    let app = self.app_handle.clone();
-                    let close_shortcut = Shortcut::new(None, Code::Escape);
-                    thread::spawn(move || {
-                        app.global_shortcut().unregister(close_shortcut).ok();
-                    });
+                        let app = self.app_handle.clone();
+                        let close_shortcut = Shortcut::new(None, Code::Escape);
+                        thread::spawn(move || {
+                            app.global_shortcut().unregister(close_shortcut).ok();
+                        });
 
-                    info!(
-                        "Recording stopped, attempting to paste text to PID: {}",
-                        pid
-                    );
+                        info!("Recording stopped, attempting to paste text to stored element");
 
-                    let _ = &self.app_handle.run_on_main_thread(move || {
-                        info!("trying to paste to app: {:?}", pid);
-                        #[cfg(target_os = "macos")]
-                        utils::mac_integration::paste_text_to_app(pid, &result.transcription);
-                    });
-                } else {
+                        let transcription = result.transcription.clone();
+                        info!("trying to paste to stored element");
+                        if let Err(e) = element.paste_text(&transcription) {
+                            error!("Failed to paste text to element: {}", e);
+                        }
+                    } else {
+                        info!("No stored focused element, showing transcription in UI");
+                        let app = self.app_handle.clone();
+                        let text = result.transcription.clone();
+
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(state) = app.try_state::<tokio::sync::Mutex<AppState>>() {
+                                AppState::set(&state, &app, |s| s.transcription = Some(text)).await;
+                            }
+                        });
+                    }
+                }
+                
+                #[cfg(not(target_os = "macos"))]
+                {
+                    info!("Non-macOS platform, showing transcription in UI");
                     let app = self.app_handle.clone();
                     let text = result.transcription.clone();
 
@@ -150,6 +165,12 @@ impl CoreCallback for AppCoreCallback {
                 AppState::set(&state, &app, |s| s.core_state = new_state).await;
             }
         });
+    }
+
+    fn on_audio_level(&self, payload: f32) {
+        if let Err(e) = self.app_handle.emit("audio-level", payload) {
+            eprintln!("Failed to emit audio-level event: {}", e);
+        }
     }
 }
 
@@ -304,18 +325,21 @@ pub fn run() {
 
             let core = Arc::new(Mutex::new(Core::new(whisper_model_path)?));
 
-            let callback = AppCoreCallback {
+            let app_handler = Arc::new(AppHandler {
                 app_handle: app_handle.clone(),
                 core: core.clone(),
-            };
+                #[cfg(target_os = "macos")]
+                focused_element: Arc::new(Mutex::new(None)),
+            });
 
             if let Ok(mut core_instance) = core.lock() {
-                core_instance.set_callback(Arc::new(callback));
+                core_instance.set_callback(app_handler.clone());
             }
 
             let activation_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
             let close_shortcut = Shortcut::new(None, Code::Escape);
 
+            let app_handler_for_shortcut = app_handler.clone();
             app_handle.plugin(
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(move |app, shortcut, event| {
@@ -338,13 +362,17 @@ pub fn run() {
                                             );
                                         } else {
                                             info!("a11y is enabled");
-                                            if let Some(pid) =
-                                                utils::mac_integration::get_focused_app_pid()
+                                            #[cfg(target_os = "macos")]
+                                            if let Some(element) =
+                                                utils::mac_integration::get_focused_element_for_text_input()
                                             {
-                                                info!("Storing focused app pid {}", pid);
-                                                core.focused_app_pid = Some(pid);
+                                                info!("Storing focused element");
+                                                let thread_safe_element = utils::thread_safe_axuielement::ThreadSafeAXUIElement::new(element);
+                                                if let Ok(mut focused_elem) = app_handler_for_shortcut.focused_element.lock() {
+                                                    *focused_elem = Some(thread_safe_element);
+                                                }
                                             } else {
-                                                info!("No focused app found");
+                                                info!("No focused text input element found");
                                             }
                                         }
 
@@ -371,6 +399,12 @@ pub fn run() {
                             } else if shortcut == &close_shortcut {
                                 hide_recording_window(&app);
                                 core.stop_recording();
+
+                                // Clear the stored focused element since we're canceling
+                                #[cfg(target_os = "macos")]
+                                if let Ok(mut focused_elem) = app_handler_for_shortcut.focused_element.lock() {
+                                    *focused_elem = None;
+                                }
 
                                 let app_ = app.clone();
                                 tauri::async_runtime::spawn(async move {

@@ -30,4 +30,12 @@ export default defineConfig(async () => ({
 			ignored: ['**/src-tauri/**'],
 		},
 	},
+	build: {
+		rollupOptions: {
+			input: {
+				main: 'main.html',
+				recording: 'recording.html',
+			},
+		},
+	},
 }));
