@@ -8,5 +8,7 @@
     <string>localwhisper needs access to system audio to record audio.</string>
     <key>NSAccessibilityUsageDescription</key>
     <string>localwhisper needs accessibility permissions to paste text to other programs.</string>
+    <key>NSScreenRecordingUsageDescription</key>
+    <string>localwhisper needs access to screen recording to capture system audio for transcription.</string>
 </dict>
 </plist>

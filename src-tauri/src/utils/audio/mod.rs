@@ -1,6 +1,6 @@
 mod to_mono;
 mod normalization;
-mod pcm_decode;
+pub mod pcm_decode;
 mod resample;
 mod spectral_subtraction;
 mod level;
@@ -10,4 +10,4 @@ pub use to_mono::audio_to_mono;
 pub use normalization::normalize_v2;
 pub use resample::resample;
 pub use spectral_subtraction::{average_noise_spectrum, spectral_subtraction};
-// pub use pcm_decode::pcm_decode;
+pub use pcm_decode::pcm_decode;

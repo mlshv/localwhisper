@@ -1,48 +1,55 @@
-#[cfg(target_os = "macos")]
-extern crate objc;
-
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use tokio::sync::Mutex as TokioMutex;
 
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::EnvFilter;
 
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 mod audio;
+mod commands;
 mod core;
 mod models;
 mod recording_manager;
+pub mod speaker;
 mod state;
 mod storage_manager;
 mod stt;
 mod transcription_manager;
-mod tray;
-mod utils;
+pub mod transcription;
+pub mod utils;
 mod whisper_model;
 mod window;
 mod window_ext;
+pub mod recorder;
+mod permissions;
+
+// minimal public re-exports for isolated agent testing
+pub use crate::audio::raw_audio;
+#[cfg(target_os = "macos")]
+pub use crate::audio::system_capture_sc_kit;
+pub use crate::audio::system_capture;
+
+// Export UI command types and functions for testing
+pub use crate::commands::{
+    AudioSourceConfig, RecordingEntry, AudioSourceInfo,
+    start_audio_source, stop_audio_source, list_recordings,
+    transcribe_recording, export_recording_to_m4a, get_available_audio_sources
+};
 
 use crate::core::{Core, CoreCallback, CoreState};
 use crate::state::AppState;
 use crate::storage_manager::StorageManager;
 use crate::stt::TranscriptionResult;
-use crate::tray::create_tray;
-use crate::window::{
-    hide_recording_window, prepare_recording_window, show_main_window, show_recording_window,
-};
+use crate::window::{hide_recording_window, show_main_window};
+use crate::permissions::{check_permissions, request_permissions, handle_permission_error, PermissionError};
 
 #[tauri::command]
-fn hide_recording_window_command(app: AppHandle) {
-    info!("hide_recording_window_command");
-    hide_recording_window(&app);
-}
+fn hide_recording_window_command(app: AppHandle) { hide_recording_window(&app); }
 
 #[tauri::command]
 async fn get_state(state: tauri::State<'_, TokioMutex<AppState>>) -> Result<AppState, String> {
@@ -63,9 +70,7 @@ async fn download_whisper_model(app_handle: AppHandle) -> Result<(), String> {
 
                 tauri::async_runtime::spawn(async move {
                     if let Some(state) = app.try_state::<TokioMutex<AppState>>() {
-                        AppState::set(&state, &app, |s| {
-                            s.whisper_model_download_progress = progress;
-                        }).await;
+                        AppState::set(&state, &app, |s| s.whisper_model_download_progress = progress).await;
                     }
                 });
             })
@@ -74,17 +79,11 @@ async fn download_whisper_model(app_handle: AppHandle) -> Result<(), String> {
         let app_handle_clone = app_handle.clone();
         if download_result.is_ok() {
             if let Some(state) = app_handle_clone.try_state::<tokio::sync::Mutex<AppState>>() {
-                AppState::set(&state, &app_handle_clone, |s| {
-                    s.is_whisper_model_downloaded = true
-                })
-                .await;
+                AppState::set(&state, &app_handle_clone, |s| s.is_whisper_model_downloaded = true).await;
             }
             info!("Whisper model downloaded successfully.");
         } else {
-            error!(
-                "Failed to download whisper model: {}",
-                download_result.err().unwrap()
-            );
+            error!("Failed to download whisper model: {}", download_result.err().unwrap());
         }
     });
 
@@ -92,13 +91,11 @@ async fn download_whisper_model(app_handle: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn request_a11y_permission() -> bool {
-    return utils::mac_integration::request_a11y_permission();
-}
+fn request_a11y_permission() -> bool { utils::mac_integration::request_a11y_permission() }
 
 struct AppHandler {
     app_handle: AppHandle,
-    core: Arc<Mutex<Core>>,
+    core: Arc<Mutex<Core>>, // retained for future use
     #[cfg(target_os = "macos")]
     focused_element: Arc<Mutex<Option<utils::thread_safe_axuielement::ThreadSafeAXUIElement>>>,
 }
@@ -113,25 +110,11 @@ impl CoreCallback for AppHandler {
                 if let Ok(mut focused_elem) = self.focused_element.lock() {
                     if let Some(element) = focused_elem.take() {
                         hide_recording_window(&self.app_handle);
-
-                        let app = self.app_handle.clone();
-                        let close_shortcut = Shortcut::new(None, Code::Escape);
-                        thread::spawn(move || {
-                            app.global_shortcut().unregister(close_shortcut).ok();
-                        });
-
-                        info!("Recording stopped, attempting to paste text to stored element");
-
                         let transcription = result.transcription.clone();
-                        info!("trying to paste to stored element");
-                        if let Err(e) = element.paste_text(&transcription) {
-                            error!("Failed to paste text to element: {}", e);
-                        }
+                        if let Err(e) = element.paste_text(&transcription) { error!("Failed to paste text to element: {}", e); }
                     } else {
-                        info!("No stored focused element, showing transcription in UI");
                         let app = self.app_handle.clone();
                         let text = result.transcription.clone();
-
                         tauri::async_runtime::spawn(async move {
                             if let Some(state) = app.try_state::<tokio::sync::Mutex<AppState>>() {
                                 AppState::set(&state, &app, |s| s.transcription = Some(text)).await;
@@ -139,21 +122,17 @@ impl CoreCallback for AppHandler {
                         });
                     }
                 }
-                
+
                 #[cfg(not(target_os = "macos"))]
                 {
-                    info!("Non-macOS platform, showing transcription in UI");
                     let app = self.app_handle.clone();
                     let text = result.transcription.clone();
-
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app.try_state::<tokio::sync::Mutex<AppState>>() {
                             AppState::set(&state, &app, |s| s.transcription = Some(text)).await;
                         }
                     });
                 }
-            } else {
-                info!("No transcription received");
             }
         }
     }
@@ -167,15 +146,10 @@ impl CoreCallback for AppHandler {
         });
     }
 
-    fn on_audio_level(&self, payload: f32) {
-        if let Err(e) = self.app_handle.emit("audio-level", payload) {
-            eprintln!("Failed to emit audio-level event: {}", e);
-        }
-    }
+    fn on_audio_level(&self, payload: f32) { let _ = self.app_handle.emit("audio-level", payload); }
 }
 
 fn setup_logging(app: AppHandle) -> Result<()> {
-    // set up rolling file appender
     let logs_path = app
         .path()
         .home_dir()
@@ -188,11 +162,7 @@ fn setup_logging(app: AppHandle) -> Result<()> {
     std::panic::set_hook(Box::new(move |info| {
         use std::fs::OpenOptions;
         use std::io::Write;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(panic_logs_path.join("panic.log"))
-            .unwrap();
+        let mut file = OpenOptions::new().create(true).append(true).open(panic_logs_path.join("panic.log")).unwrap();
         writeln!(file, "Panic occurred: {:?}", info).unwrap();
     }));
 
@@ -203,25 +173,14 @@ fn setup_logging(app: AppHandle) -> Result<()> {
         .max_log_files(5)
         .build(logs_path)?;
 
-    // Create a custom layer for file logging
-    let file_layer = tracing_subscriber::fmt::layer()
-        .with_writer(file_appender)
-        .with_ansi(false)
-        .with_filter(EnvFilter::new("info"));
+    let file_layer = tracing_subscriber::fmt::layer().with_writer(file_appender).with_ansi(false).with_filter(EnvFilter::new("info"));
+    let console_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stdout).with_filter(EnvFilter::from_default_env());
 
-    // Create a custom layer for console logging
-    let console_layer = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stdout)
-        .with_filter(EnvFilter::from_default_env());
-
-    // Initialize the tracing subscriber with both layers
-    tracing_subscriber::registry()
-        .with(file_layer)
-        .with(console_layer)
-        .init();
-
+    tracing_subscriber::registry().with(file_layer).with(console_layer).init();
     Ok(())
 }
+
+// no explicit app shell info command; tests inspect windows directly
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -236,14 +195,11 @@ pub fn run() {
             setup_logging(app_handle.clone()).ok();
             info!("\n┌─────────────────────────────────────────┐\n│              localwhisper               │\n└─────────────────────────────────────────┘");
 
-            create_tray(&app_handle)?;
-            prepare_recording_window(&app_handle);
+            // app shell refactor: no tray, no global shortcuts, show main window immediately
+            show_main_window(&app_handle);
 
             let storage_manager = match StorageManager::new(
-                &app_handle
-                    .path()
-                    .app_data_dir()
-                    .expect("Could not resolve app data dir"),
+                &app_handle.path().app_data_dir().expect("Could not resolve app data dir"),
             ) {
                 Ok(sm) => sm,
                 Err(e) => {
@@ -253,16 +209,33 @@ pub fn run() {
                         .title("Error")
                         .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
                         .blocking_show();
-
                     std::process::exit(0x1);
                 }
             };
 
             let whisper_model_path = storage_manager.get_whisper_model_path();
 
-            // check onboarding conditions: model download and accessibility permission
             let is_whisper_model_downloaded = storage_manager.is_whisper_model_downloaded;
             let is_a11y_allowed = utils::mac_integration::is_a11y_allowed();
+
+            // Check permissions on startup
+            let app_for_permissions = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                match check_permissions().await {
+                    Ok(status) => {
+                        if !status.all_granted() {
+                            let _ = request_permissions(app_for_permissions.clone()).await;
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to check permissions: {}", e);
+                        handle_permission_error(
+                            PermissionError::PermissionDenied("Unable to check permissions".to_string()),
+                            &app_for_permissions
+                        );
+                    }
+                }
+            });
 
             let app_ = app_handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -270,182 +243,46 @@ pub fn run() {
                     AppState::set(&state, &app_, |s| {
                         s.is_whisper_model_downloaded = is_whisper_model_downloaded;
                         s.is_a11y_allowed = is_a11y_allowed;
-                }).await;
+                    }).await;
                 }
             });
-            // if model or a11y not ready, show main window and skip recording hotkey
-            if !is_whisper_model_downloaded || !is_a11y_allowed {
-                info!("Showing main window");
-                show_main_window(&app_handle);
-                return Ok(());
-            }
 
-            info!("All good, launching the app");
-
-            if !is_whisper_model_downloaded {
-                let app_handle_clone = app_handle.clone();
-                app_handle
-                    .dialog()
-                    .message("Whisper model not found. It will be downloaded in the background.")
-                    .kind(MessageDialogKind::Info)
-                    .title("Model download")
-                    .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
-                    .show(move |_| {
-                        info!("Starting whisper model download");
-                        let rt = tokio::runtime::Runtime::new().unwrap();
-                        rt.block_on(async {
-                            match storage_manager.download_whisper_model(|_, _ | {}).await {
-                                Ok(_) => {
-                                    app_handle_clone
-                                        .dialog()
-                                        .message(
-                                            "Whisper model has been downloaded. Please restart the app",
-                                        )
-                                        .kind(MessageDialogKind::Info)
-                                        .title("Model downloaded")
-                                        .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
-                                        .blocking_show();
-
-                                    std::process::exit(0x0);
-                                }
-                                Err(e) => {
-                                    error!("Failed to download whisper model: {}", e);
-                                    app_handle_clone
-                                        .dialog()
-                                        .message(&format!("Failed to download whisper model: {}", e))
-                                        .kind(MessageDialogKind::Error)
-                                        .title("Error")
-                                        .buttons(MessageDialogButtons::OkCustom("Okay".to_string()))
-                                        .blocking_show();
-                                }
-                            }
-                        });
-                    });
-            }
-
+            // initialize core but do not wire global shortcuts
             let core = Arc::new(Mutex::new(Core::new(whisper_model_path)?));
-
             let app_handler = Arc::new(AppHandler {
                 app_handle: app_handle.clone(),
                 core: core.clone(),
                 #[cfg(target_os = "macos")]
                 focused_element: Arc::new(Mutex::new(None)),
             });
+            if let Ok(mut core_instance) = core.lock() { core_instance.set_callback(app_handler.clone()); }
 
-            if let Ok(mut core_instance) = core.lock() {
-                core_instance.set_callback(app_handler.clone());
-            }
-
-            let activation_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
-            let close_shortcut = Shortcut::new(None, Code::Escape);
-
-            let app_handler_for_shortcut = app_handler.clone();
-            app_handle.plugin(
-                tauri_plugin_global_shortcut::Builder::new()
-                    .with_handler(move |app, shortcut, event| {
-                        if event.state() != ShortcutState::Pressed {
-                            return;
-                        }
-
-                        if let Ok(mut core) = core.lock() {
-                            if shortcut == &activation_shortcut {
-                                info!("Core: state is {:?}", core.state);
-
-                                match core.state {
-                                    CoreState::Idle => {
-                                        let current_thread = std::thread::current();
-                                        let thread_name = current_thread.name().unwrap_or("unknown");
-                                        info!("Thread name: {}", thread_name);
-                                        if !utils::mac_integration::request_a11y_permission() {
-                                            warn!(
-                                                "Accessibility is not enabled, cannot paste text"
-                                            );
-                                        } else {
-                                            info!("a11y is enabled");
-                                            #[cfg(target_os = "macos")]
-                                            if let Some(element) =
-                                                utils::mac_integration::get_focused_element_for_text_input()
-                                            {
-                                                info!("Storing focused element");
-                                                let thread_safe_element = utils::thread_safe_axuielement::ThreadSafeAXUIElement::new(element);
-                                                if let Ok(mut focused_elem) = app_handler_for_shortcut.focused_element.lock() {
-                                                    *focused_elem = Some(thread_safe_element);
-                                                }
-                                            } else {
-                                                info!("No focused text input element found");
-                                            }
-                                        }
-
-                                        info!("Showing recording window");
-                                        show_recording_window(&app);
-                                        core.start_recording();
-
-                                        let app_clone = app.clone();
-                                        thread::spawn(move || {
-                                            app_clone
-                                                .global_shortcut()
-                                                .register(close_shortcut)
-                                                .ok();
-                                        });
-                                    }
-                                    CoreState::Recording => {
-                                        core.stop_recording();
-                                        core.start_transcribing();
-                                    }
-                                    CoreState::Transcribing => {
-                                        info!("Core: state is {:?}", core.state);
-                                    }
-                                }
-                            } else if shortcut == &close_shortcut {
-                                hide_recording_window(&app);
-                                core.stop_recording();
-
-                                // Clear the stored focused element since we're canceling
-                                #[cfg(target_os = "macos")]
-                                if let Ok(mut focused_elem) = app_handler_for_shortcut.focused_element.lock() {
-                                    *focused_elem = None;
-                                }
-
-                                let app_ = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    if let Some(state) =
-                                        app_.try_state::<tokio::sync::Mutex<AppState>>()
-                                    {
-                                        AppState::set(&state, &app_, |s| s.transcription = None)
-                                            .await;
-                                    }
-                                });
-
-                                let app = app.clone();
-                                thread::spawn(move || {
-                                    app.global_shortcut().unregister(close_shortcut).ok();
-                                });
-                            }
-                        }
-                    })
-                    .build(),
-            )?;
-
-            app_handle.global_shortcut().register(activation_shortcut)?;
-
-            // it makes it possible to run the app in the background without dock icon
-            Ok(app.set_activation_policy(tauri::ActivationPolicy::Accessory))
+            // ensure Regular activation (dock app)
+            Ok(app.set_activation_policy(tauri::ActivationPolicy::Regular))
         })
         .invoke_handler(tauri::generate_handler![
             hide_recording_window_command,
             get_state,
             download_whisper_model,
-            request_a11y_permission
+            request_a11y_permission,
+            start_audio_source,
+            stop_audio_source,
+            list_recordings,
+            transcribe_recording,
+            export_recording_to_m4a,
+            get_available_audio_sources,
+            check_permissions,
+            request_permissions,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { api, .. } => {
                 api.prevent_exit();
-                for (_label, window) in app.webview_windows() {
-                    window.close().unwrap();
-                }
+                for (_label, window) in app.webview_windows() { let _ = window.close(); }
             }
             _ => (),
         });
 }
+
+
